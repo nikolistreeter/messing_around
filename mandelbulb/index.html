@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mandelbulb, live</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,600&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: quiet, astronomical, a little awed — a specimen under glass.
+   IDEA: an observatory plate of a 3D fractal; the page is the instrument.
+   PICTURE: a real-time raymarched Mandelbulb filling the whole screen, orbitable.
+   COLOUR and TYPE: night #06070b, glowing cosine palettes; Fraunces light titles + Inter labels.
+   LAYOUT: picture full bleed; one translucent legend panel bottom-left, stacked full width on phones. */
+:root{color-scheme:dark;--bg:#06070b;--ink:#ecebf2;--dim:#9a99ad;--line:rgba(255,255,255,.12);--acc:#ffb86b}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+.panel{position:fixed;left:max(2vw,14px);bottom:max(2vw,14px);width:min(360px,calc(100vw - 28px));padding:20px 22px 18px;border:1px solid var(--line);border-radius:18px;background:rgba(10,11,18,.62);backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3);box-shadow:0 20px 60px rgba(0,0,0,.45)}
+h1{font:300 40px/1.05 Fraunces,Georgia,serif;margin:0 0 6px;text-wrap:balance}
+h1 b{font-weight:600}
+.sub{color:var(--dim);font-size:14px;margin:0 0 16px;line-height:1.45}
+.row{display:grid;grid-template-columns:5.2em minmax(0,1fr) 3.2em;align-items:center;gap:10px;margin:6px 0}
+.row label{font-size:14px;color:var(--dim)}
+.row output{font-variant-numeric:tabular-nums;text-align:right;font-size:14px}
+input[type=range]{width:100%;height:44px;background:none;-webkit-appearance:none;appearance:none;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:3px;background:var(--line);border-radius:3px}
+input[type=range]::-moz-range-track{height:3px;background:var(--line);border-radius:3px}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-7.5px;border-radius:50%;background:var(--acc);border:0;box-shadow:0 0 0 4px rgba(255,184,107,.18)}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--acc);border:0}
+input:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+.sw{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px}
+.sw button{width:44px;height:44px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0}
+.sw button[aria-pressed=true]{border-color:var(--ink)}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+.btns button{flex:1 1 auto;min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--ink);font:500 14px Inter,sans-serif;cursor:pointer}
+.btns button:hover{background:rgba(255,255,255,.1)}
+.hint{margin:12px 0 0;font-size:13px;color:var(--dim);display:flex;justify-content:space-between;gap:10px}
+.fps{font-variant-numeric:tabular-nums}
+.err{position:fixed;inset:0;display:none;place-items:center;padding:24px;text-align:center;color:var(--dim)}
+@media(max-width:600px){.panel{left:10px;right:10px;bottom:10px;width:auto;padding:16px}h1{font-size:32px}.sub{display:none}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A real-time rendering of the Mandelbulb fractal. Drag to orbit, scroll or pinch to zoom."></canvas>
+<div class="err" id="err">Your browser couldn't start WebGL, so the fractal can't be drawn here.</div>
+<section class="panel" aria-label="Controls">
+  <h1>The <b>Mandelbulb</b></h1>
+  <p class="sub">A 3D cousin of the Mandelbrot set, ray-marched live on your GPU. Every pixel follows a ray until it touches a surface defined only by <i>z ↦ z<sup>n</sup> + c</i> in spherical coordinates.</p>
+  <div class="row"><label for="pw">Power</label><input id="pw" type="range" min="2" max="16" step="0.01" value="8"><output id="pwo">8.00</output></div>
+  <div class="row"><label for="br">Breathe</label><input id="br" type="range" min="0" max="1" step="0.01" value="0.35"><output id="bro">0.35</output></div>
+  <div class="row"><label for="dt">Detail</label><input id="dt" type="range" min="4" max="14" step="1" value="9"><output id="dto">9</output></div>
+  <div class="sw" id="sw" role="group" aria-label="Palette"></div>
+  <div class="btns">
+    <button id="pp" type="button">Pause</button>
+    <button id="rnd" type="button">Surprise me</button>
+    <button id="rs" type="button">Reset view</button>
+  </div>
+  <p class="hint"><span>Drag to orbit · scroll or pinch to zoom</span><span class="fps" id="fps"></span></p>
+</section>
+<script>
+{
+const cv=document.getElementById('c');
+const gl=cv.getContext('webgl',{antialias:false,powerPreference:'high-performance'});
+if(!gl){document.getElementById('err').style.display='grid';}
+else{
+const VS=`attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}`;
+const FS=`precision highp float;
+uniform vec2 R;uniform float T,P,OF;uniform int IT;uniform vec3 CO,TA,PA,PB,PC,PD;
+float trap;
+float de(vec3 p){
+  vec3 z=p;float dr=1.,r=0.;trap=1e9;
+  for(int i=0;i<14;i++){
+    if(i>=IT)break;
+    r=length(z);if(r>2.)break;
+    float th=acos(clamp(z.z/max(r,1e-6),-1.,1.))*P;
+    float ph=atan(z.y,z.x)*P;
+    dr=pow(r,P-1.)*P*dr+1.;
+    z=pow(r,P)*vec3(sin(th)*cos(ph),sin(ph)*sin(th),cos(th))+p;
+    trap=min(trap,dot(z,z));
+  }
+  return .5*log(max(r,1e-6))*r/dr;
+}
+vec3 nrm(vec3 p,float e){
+  vec2 k=vec2(1,-1);
+  return normalize(k.xyy*de(p+k.xyy*e)+k.yyx*de(p+k.yyx*e)+k.yxy*de(p+k.yxy*e)+k.xxx*de(p+k.xxx*e));
+}
+vec3 pal(float t){return pow(clamp(PA+PB*cos(6.28318*(PC*t+PD)),0.,1.),vec3(2.2));}
+float shadow(vec3 ro,vec3 rd){
+  float s=1.,t=.01;
+  for(int i=0;i<40;i++){float h=de(ro+rd*t);s=min(s,10.*h/t);t+=clamp(h,.005,.12);if(s<.01||t>2.5)break;}
+  return clamp(s,0.,1.);
+}
+void main(){
+  vec2 uv=(gl_FragCoord.xy*2.-R)/R.y;uv.x-=OF;
+  vec3 ww=normalize(TA-CO),uu=normalize(cross(ww,vec3(0,1,0))),vv=cross(uu,ww);
+  vec3 rd=normalize(uv.x*uu+uv.y*vv+1.8*ww);
+  vec3 ro=CO;
+  vec3 bg=mix(vec3(.0012,.0014,.0025),vec3(.006,.005,.011),smoothstep(-1.,1.,uv.y))+pal(.85)*.012*max(0.,1.-length(uv)*.6);
+  vec3 col=bg;
+  float b=dot(ro,rd),c=dot(ro,ro)-1.44,h=b*b-c;
+  float glow=0.;
+  if(h>0.){
+    float t=max(-b-sqrt(h),0.),tmax=-b+sqrt(h);bool hit=false;float steps=0.;
+    for(int i=0;i<160;i++){
+      float d=de(ro+rd*t);
+      float eps=.0006*t;
+      if(d<eps){hit=true;break;}
+      t+=d*.9;steps+=1.;glow+=exp(-d*28.)*.012;
+      if(t>tmax)break;
+    }
+    if(hit){
+      vec3 p=ro+rd*t;float tr=trap;
+      vec3 n=nrm(p,.0004*t);
+      vec3 base=pal(clamp(sqrt(tr)*.55+.1*sin(T*.2),0.,1.));
+      vec3 L=normalize(vec3(.6,.8,-.4));
+      float dif=clamp(dot(n,L),0.,1.)*shadow(p+n*.002,L);
+      float ao=clamp(1.-steps/90.,0.,1.);ao*=ao;
+      float fre=pow(clamp(1.+dot(n,rd),0.,1.),3.);
+      float spe=pow(clamp(dot(reflect(rd,n),L),0.,1.),24.);
+      vec3 sky=pal(.65)*.6+.06;
+      col=base*(dif*vec3(1.6,1.4,1.15)+ao*.5*sky+.02)+spe*.5*dif+fre*pal(.8)*.4*ao;
+      col=mix(col,bg,1.-exp(-.02*t*t));
+    }
+    col+=pal(.85)*glow*.25;
+  }
+  col=pow(col,vec3(.4545));
+  col*=1.-.25*dot(uv*.5,uv*.5);
+  gl_FragColor=vec4(col,1.);
+}`;
+const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o};
+const pr=gl.createProgram();gl.attachShader(pr,sh(gl.VERTEX_SHADER,VS));gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,FS));gl.linkProgram(pr);gl.useProgram(pr);
+gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+const al=gl.getAttribLocation(pr,'a');gl.enableVertexAttribArray(al);gl.vertexAttribPointer(al,2,gl.FLOAT,false,0,0);
+const U={};['R','T','P','OF','IT','CO','TA','PA','PB','PC','PD'].forEach(k=>U[k]=gl.getUniformLocation(pr,k));
+
+const PALS=[
+  {n:'Ember',a:[.65,.38,.2],b:[.35,.3,.2],c:[.5,.5,.5],d:[0,.05,.1]},
+  {n:'Glacier',a:[.45,.55,.65],b:[.35,.35,.35],c:[1,1,1],d:[.55,.6,.65]},
+  {n:'Nebula',a:[.5,.5,.5],b:[.5,.5,.5],c:[1,1,1],d:[0,.33,.67]},
+  {n:'Moss',a:[.5,.55,.4],b:[.35,.35,.25],c:[1,1,.5],d:[.8,.9,.3]},
+  {n:'Pearl',a:[.72,.7,.72],b:[.25,.22,.25],c:[1,1,1],d:[0,.1,.2]}
+];
+const pal=(p,t)=>p.a.map((a,i)=>Math.round(255*Math.min(1,Math.max(0,a+p.b[i]*Math.cos(6.28318*(p.c[i]*t+p.d[i]))))));
+let pi=0,dirty=true;
+const sw=document.getElementById('sw');
+sw.innerHTML=PALS.map((p,i)=>{const s=pal(p,.2),m=pal(p,.55),e=pal(p,.85);return `<button type="button" aria-label="${p.n} palette" title="${p.n}" data-i="${i}" aria-pressed="${i===0}" style="background:linear-gradient(135deg,rgb(${s}),rgb(${m}),rgb(${e}))"></button>`}).join('');
+sw.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;pi=+b.dataset.i;sw.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x===b));setPal();dirty=true});
+const setPal=()=>{const p=PALS[pi];gl.uniform3fv(U.PA,p.a);gl.uniform3fv(U.PB,p.b);gl.uniform3fv(U.PC,p.c);gl.uniform3fv(U.PD,p.d)};
+setPal();
+
+const $=id=>document.getElementById(id);
+const pw=$('pw'),br=$('br'),dt=$('dt');
+const sync=()=>{$('pwo').textContent=(+pw.value).toFixed(2);$('bro').textContent=(+br.value).toFixed(2);$('dto').textContent=dt.value;dirty=true};
+[pw,br,dt].forEach(x=>x.addEventListener('input',sync));sync();
+
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let paused=reduce;
+$('pp').textContent=paused?'Play':'Pause';
+$('pp').onclick=()=>{paused=!paused;$('pp').textContent=paused?'Play':'Pause';dirty=true};
+
+let yaw=.6,pitch=.35,dist=2.6,vy=0,vp=0;
+const home=()=>{yaw=.6;pitch=.35;dist=2.6;vy=vp=0;dirty=true};
+$('rs').onclick=home;
+$('rnd').onclick=()=>{pw.value=(2+Math.random()*12).toFixed(2);br.value=(Math.random()*.6).toFixed(2);pi=(pi+1+Math.floor(Math.random()*(PALS.length-1)))%PALS.length;sw.querySelectorAll('button').forEach((x,i)=>x.setAttribute('aria-pressed',i===pi));setPal();yaw=Math.random()*6.28;pitch=(Math.random()-.5)*1.2;dist=1.9+Math.random()*1.2;sync()};
+
+const ptr=new Map();let pinch=0,lastMove=0;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,{x:e.clientX,y:e.clientY})});
+cv.addEventListener('pointermove',e=>{
+  const p=ptr.get(e.pointerId);if(!p)return;
+  if(ptr.size===1){const dx=e.clientX-p.x,dy=e.clientY-p.y;yaw-=dx*.006;pitch=Math.max(-1.45,Math.min(1.45,pitch+dy*.006));vy=-dx*.006;vp=dy*.006;lastMove=performance.now()}
+  p.x=e.clientX;p.y=e.clientY;
+  if(ptr.size===2){const [a,b]=[...ptr.values()];const d=Math.hypot(a.x-b.x,a.y-b.y);if(pinch)dist=Math.max(1.35,Math.min(5,dist*pinch/d));pinch=d}
+  dirty=true;
+});
+const up=e=>{ptr.delete(e.pointerId);pinch=0;if(performance.now()-lastMove>80)vy=vp=0};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',e=>{e.preventDefault();dist=Math.max(1.35,Math.min(5,dist*Math.exp(e.deltaY*.0012)));dirty=true},{passive:false});
+addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;const k={ArrowLeft:[.1,0],ArrowRight:[-.1,0],ArrowUp:[0,-.08],ArrowDown:[0,.08]}[e.key];if(k){yaw+=k[0];pitch=Math.max(-1.45,Math.min(1.45,pitch+k[1]));dirty=true}});
+
+let scale=Math.min(devicePixelRatio||1,1.5)*.75;
+const resize=()=>{const w=Math.max(1,Math.round(innerWidth*scale)),h=Math.max(1,Math.round(innerHeight*scale));if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;gl.viewport(0,0,w,h);dirty=true}};
+addEventListener('resize',resize);resize();
+
+let t=0,last=performance.now(),fr=0,acc=0,fpsEl=$('fps');
+const loop=now=>{
+  const dt_=Math.min(.1,(now-last)/1000);last=now;
+  if(!paused){t+=dt_;if(!ptr.size){yaw+=dt_*.08+vy;vy*=.94;pitch=Math.max(-1.45,Math.min(1.45,pitch+vp));vp*=.94}dirty=true}
+  else if(!ptr.size&&(Math.abs(vy)>1e-4||Math.abs(vp)>1e-4)){yaw+=vy;vy*=.9;pitch=Math.max(-1.45,Math.min(1.45,pitch+vp));vp*=.9;dirty=true}
+  if(dirty){
+    const P=+pw.value+(+br.value)*2.2*Math.sin(t*.35);
+    const cp=Math.cos(pitch);
+    gl.uniform2f(U.R,cv.width,cv.height);gl.uniform1f(U.T,t);gl.uniform1f(U.P,Math.max(1.5,P));gl.uniform1i(U.IT,+dt.value);gl.uniform1f(U.OF,innerWidth>900?Math.min(.55,380/innerHeight):0);
+    gl.uniform3f(U.CO,dist*cp*Math.sin(yaw),dist*Math.sin(pitch),dist*cp*Math.cos(yaw));gl.uniform3f(U.TA,0,0,0);
+    gl.drawArrays(gl.TRIANGLES,0,3);dirty=false;
+    fr++;acc+=dt_;
+    if(acc>1){const f=fr/acc;fpsEl.textContent=Math.round(f)+' fps';
+      if(f<28&&scale>.35){scale*=.85;resize()}else if(f>55&&scale<Math.min(devicePixelRatio||1,1.5)){scale=Math.min(scale*1.1,Math.min(devicePixelRatio||1,1.5));resize()}
+      fr=0;acc=0}
+  }
+  requestAnimationFrame(loop);
+};
+requestAnimationFrame(loop);
+}
+}
+</script>
+</body>
+</html>
